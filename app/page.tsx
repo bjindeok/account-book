@@ -1,7 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import { getSupabaseClient } from "@/lib/supabase";
+
+const CATEGORY_FILTERS = ["전체", "식비", "교통", "쇼핑", "문화", "기타"] as const;
+type CategoryFilter = (typeof CATEGORY_FILTERS)[number];
 
 interface Expense {
   id: number;
@@ -9,6 +18,7 @@ interface Expense {
   date: string;
   amount: number;
   description: string;
+  category?: string | null;
 }
 
 interface ChatMessage {
@@ -16,8 +26,24 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   time: string;
+  imagePreview?: string;
   savedCount?: number;
 }
+
+interface AttachedImage {
+  data: string;
+  mimeType: string;
+  previewUrl: string;
+  name: string;
+}
+
+const CATEGORY_BADGE_STYLES: Record<string, string> = {
+  식비: "bg-amber-50 text-amber-700 border-amber-200/70 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900/60",
+  교통: "bg-sky-50 text-sky-700 border-sky-200/70 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-900/60",
+  쇼핑: "bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-900/60",
+  문화: "bg-violet-50 text-violet-700 border-violet-200/70 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-900/60",
+  기타: "bg-zinc-100 text-zinc-600 border-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700",
+};
 
 function getTodayString() {
   const now = new Date();
@@ -36,12 +62,74 @@ function getCurrentTimeString() {
   });
 }
 
+function compressReceiptImage(file: File): Promise<AttachedImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("이미지를 읽지 못했습니다."));
+    reader.onload = () => {
+      const dataUrl = reader.result;
+      if (typeof dataUrl !== "string") {
+        reject(new Error("이미지 형식을 읽지 못했습니다."));
+        return;
+      }
+
+      const img = new Image();
+      img.onerror = () => reject(new Error("이미지 로드에 실패했습니다."));
+      img.onload = () => {
+        const maxSide = 1400;
+        let { width, height } = img;
+
+        if (width > maxSide || height > maxSide) {
+          if (width >= height) {
+            height = Math.round((height * maxSide) / width);
+            width = maxSide;
+          } else {
+            width = Math.round((width * maxSide) / height);
+            height = maxSide;
+          }
+        }
+
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+
+        if (!ctx) {
+          const base64 = dataUrl.split(",")[1] ?? "";
+          resolve({
+            data: base64,
+            mimeType: file.type || "image/jpeg",
+            previewUrl: dataUrl,
+            name: file.name,
+          });
+          return;
+        }
+
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressedUrl = canvas.toDataURL("image/jpeg", 0.82);
+        const base64 = compressedUrl.split(",")[1] ?? "";
+
+        resolve({
+          data: base64,
+          mimeType: "image/jpeg",
+          previewUrl: compressedUrl,
+          name: file.name,
+        });
+      };
+
+      img.src = dataUrl;
+    };
+
+    reader.readAsDataURL(file);
+  });
+}
+
 const INITIAL_MESSAGES: ChatMessage[] = [
   {
     id: "welcome",
     role: "assistant",
     content:
-      "안녕하세요! AI 가계부 챗봇입니다.\n지출 기록이나 소비 통계 질문을 편하게 입력해 보세요.\n\n예시:\n• 오늘 편의점 삼각김밥 1,500원\n• 이번 달에 총 지출은 얼마야?\n• 가장 많이 쓴 항목이 뭐야?\n• 식비로 얼마나 쓰고 있어?",
+      "안녕하세요! AI 가계부 챗봇입니다.\n지출 기록, 영수증 사진 업로드, 소비 통계 질문을 편하게 이용해 보세요.\n\n예시:\n• 오늘 편의점 삼각김밥 1,500원\n• 아래 사진 버튼으로 영수증 업로드\n• 이번 달에 총 지출은 얼마야?\n• 식비로 얼마나 쓰고 있어?",
     time: "",
   },
 ];
@@ -50,12 +138,18 @@ export default function Home() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [isLoadingExpenses, setIsLoadingExpenses] = useState(true);
   const [isExpensesOpen, setIsExpensesOpen] = useState(true);
+  const [selectedCategory, setSelectedCategory] =
+    useState<CategoryFilter>("전체");
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [input, setInput] = useState("");
+  const [attachedImage, setAttachedImage] = useState<AttachedImage | null>(
+    null
+  );
   const [isSending, setIsSending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -68,7 +162,7 @@ export default function Home() {
         const supabase = getSupabaseClient();
         const { data, error } = await supabase
           .from("expenses")
-          .select("id, created_at, date, amount, description")
+          .select("id, created_at, date, amount, description, category")
           .order("created_at", { ascending: false });
 
         if (!isMounted) return;
@@ -121,17 +215,45 @@ export default function Home() {
     }
   };
 
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      setErrorMessage("이미지 파일만 업로드할 수 있습니다.");
+      return;
+    }
+
+    setErrorMessage(null);
+
+    try {
+      const compressed = await compressReceiptImage(file);
+      setAttachedImage(compressed);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "영수증 이미지를 처리하지 못했습니다."
+      );
+    }
+  };
+
   const handleSend = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
     const trimmed = input.trim();
-    if (!trimmed || isSending) return;
+    if ((!trimmed && !attachedImage) || isSending) return;
+
+    const currentImage = attachedImage;
 
     const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
-      content: trimmed,
+      content: trimmed || "영수증 사진 분석해 줘",
       time: getCurrentTimeString(),
+      imagePreview: currentImage?.previewUrl,
     };
 
     const nextHistory = [...messages, userMsg]
@@ -140,6 +262,7 @@ export default function Home() {
 
     setMessages((prev) => [...prev, userMsg]);
     setInput("");
+    setAttachedImage(null);
     setIsSending(true);
     setErrorMessage(null);
 
@@ -151,6 +274,12 @@ export default function Home() {
           message: trimmed,
           history: nextHistory.slice(0, -1),
           today: getTodayString(),
+          image: currentImage
+            ? {
+                data: currentImage.data,
+                mimeType: currentImage.mimeType,
+              }
+            : null,
         }),
       });
 
@@ -202,7 +331,18 @@ export default function Home() {
     }
   };
 
+  const filteredExpenses =
+    selectedCategory === "전체"
+      ? expenses
+      : expenses.filter(
+          (item) => (item.category || "기타") === selectedCategory
+        );
+
   const totalAmount = expenses.reduce((sum, item) => sum + item.amount, 0);
+  const filteredTotalAmount = filteredExpenses.reduce(
+    (sum, item) => sum + item.amount,
+    0
+  );
 
   return (
     <div className="flex h-[100dvh] w-full justify-center bg-violet-50/40 text-zinc-900 sm:p-4 dark:bg-zinc-950 dark:text-zinc-100">
@@ -218,7 +358,7 @@ export default function Home() {
                 AI 가계부 챗봇
               </h1>
               <p className="text-xs text-zinc-400 dark:text-zinc-500">
-                대화로 간편하게 지출 기록
+                대화 · 영수증 인식으로 간편 기록
               </p>
             </div>
           </div>
@@ -228,7 +368,7 @@ export default function Home() {
           </div>
         </header>
 
-        {/* 대화 창 위: 저장된 지출 내역 카드 영역 */}
+        {/* 대화 창 위: 저장된 지출 내역 카드 + 카테고리 필터 영역 */}
         <section className="shrink-0 border-b border-violet-100/80 bg-violet-50/30 px-4 py-3 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900/70">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -236,8 +376,13 @@ export default function Home() {
                 저장된 지출 내역
               </h2>
               <span className="rounded-full bg-violet-100/80 px-2 py-0.5 text-xs font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
-                {expenses.length}건
+                {filteredExpenses.length}건
               </span>
+              {selectedCategory !== "전체" && (
+                <span className="text-xs font-semibold text-violet-600 dark:text-violet-400">
+                  · {filteredTotalAmount.toLocaleString("ko-KR")}원
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -246,6 +391,27 @@ export default function Home() {
             >
               {isExpensesOpen ? "접기" : "펼치기"}
             </button>
+          </div>
+
+          {/* 카테고리 필터 버튼 */}
+          <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5">
+            {CATEGORY_FILTERS.map((cat) => {
+              const isActive = selectedCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`shrink-0 cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition ${
+                    isActive
+                      ? "bg-violet-600 text-white shadow-2xs"
+                      : "border border-violet-100 bg-white text-zinc-600 hover:border-violet-200 hover:text-violet-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-violet-800"
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
           </div>
 
           {errorMessage && (
@@ -260,41 +426,56 @@ export default function Home() {
                 <div className="rounded-2xl border border-violet-100/80 bg-white px-4 py-4 text-center text-xs text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-500">
                   지출 내역을 불러오는 중...
                 </div>
-              ) : expenses.length === 0 ? (
+              ) : filteredExpenses.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-violet-200/80 bg-white/80 px-4 py-4 text-center text-xs text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-500">
-                  아직 저장된 지출 내역이 없습니다. 아래 채팅으로 첫 지출을
-                  입력해 보세요!
+                  {selectedCategory === "전체"
+                    ? "아직 저장된 지출 내역이 없습니다. 아래 채팅으로 입력하거나 영수증 사진을 올려보세요!"
+                    : `'${selectedCategory}' 카테고리에 저장된 지출 내역이 없습니다.`}
                 </div>
               ) : (
                 <ul className="space-y-2">
-                  {expenses.map((expense) => (
-                    <li
-                      key={expense.id}
-                      className="flex items-center justify-between gap-3 rounded-2xl border border-violet-100/80 bg-white px-4 py-3 shadow-2xs transition hover:border-violet-200 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-violet-900/60"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                          {expense.description}
-                        </p>
-                        <p className="mt-0.5 text-xs text-zinc-400 dark:text-zinc-500">
-                          {expense.date}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2.5">
-                        <span className="text-sm font-bold text-violet-700 sm:text-base dark:text-violet-300">
-                          -{expense.amount.toLocaleString("ko-KR")}원
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteExpense(expense.id)}
-                          aria-label="지출 삭제"
-                          className="cursor-pointer rounded-lg px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                        >
-                          삭제
-                        </button>
-                      </div>
-                    </li>
-                  ))}
+                  {filteredExpenses.map((expense) => {
+                    const categoryLabel = expense.category || "기타";
+                    const badgeStyle =
+                      CATEGORY_BADGE_STYLES[categoryLabel] ??
+                      CATEGORY_BADGE_STYLES["기타"];
+
+                    return (
+                      <li
+                        key={expense.id}
+                        className="flex items-center justify-between gap-3 rounded-2xl border border-violet-100/80 bg-white px-4 py-3 shadow-2xs transition hover:border-violet-200 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-violet-900/60"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeStyle}`}
+                            >
+                              {categoryLabel}
+                            </span>
+                            <p className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                              {expense.description}
+                            </p>
+                          </div>
+                          <p className="mt-1 text-xs text-zinc-400 dark:text-zinc-500">
+                            {expense.date}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2.5">
+                          <span className="text-sm font-bold text-violet-700 sm:text-base dark:text-violet-300">
+                            -{expense.amount.toLocaleString("ko-KR")}원
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteExpense(expense.id)}
+                            aria-label="지출 삭제"
+                            className="cursor-pointer rounded-lg px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                          >
+                            삭제
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
@@ -333,6 +514,14 @@ export default function Home() {
                         : "rounded-tl-sm border border-violet-100/80 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
                     }`}
                   >
+                    {msg.imagePreview && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={msg.imagePreview}
+                        alt="업로드한 영수증"
+                        className="mb-2 max-h-52 w-full rounded-xl object-cover"
+                      />
+                    )}
                     <p>{msg.content}</p>
                     {msg.savedCount && (
                       <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-700 dark:bg-violet-950/70 dark:text-violet-300">
@@ -356,7 +545,7 @@ export default function Home() {
                   AI
                 </div>
                 <div className="rounded-2xl rounded-tl-sm border border-violet-100/80 bg-white px-4 py-3 text-sm text-zinc-400 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-500">
-                  생각하는 중...
+                  분석하는 중...
                 </div>
               </div>
             )}
@@ -365,20 +554,82 @@ export default function Home() {
           </div>
         </main>
 
-        {/* 하단: 메시지 입력 창 및 전송 버튼 */}
+        {/* 하단: 영수증 미리보기 + 메시지 입력 창 및 이미지 업로드/전송 버튼 */}
         <footer className="shrink-0 border-t border-violet-100/80 bg-white px-3 py-3 sm:px-5 sm:py-3.5 dark:border-zinc-800 dark:bg-zinc-900">
-          <form onSubmit={handleSend} className="flex items-center gap-2.5">
+          {attachedImage && (
+            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-violet-200/80 bg-violet-50/70 px-3 py-2 dark:border-violet-900/60 dark:bg-violet-950/40">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={attachedImage.previewUrl}
+                  alt="영수증 미리보기"
+                  className="h-11 w-11 shrink-0 rounded-xl border border-violet-200 object-cover dark:border-violet-800"
+                />
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-violet-900 dark:text-violet-200">
+                    {attachedImage.name}
+                  </p>
+                  <p className="text-[11px] text-violet-600 dark:text-violet-400">
+                    전송 버튼을 누르면 영수증을 자동 인식해요
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttachedImage(null)}
+                className="shrink-0 cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-violet-600 transition hover:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-900/50"
+              >
+                취소
+              </button>
+            </div>
+          )}
+
+          <form onSubmit={handleSend} className="flex items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isSending}
+              aria-label="영수증 사진 업로드"
+              title="영수증 사진 업로드"
+              className="flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-2xl border border-violet-200/80 bg-violet-50/70 text-violet-700 transition hover:bg-violet-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-violet-300 dark:hover:bg-zinc-700"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-5 w-5"
+              >
+                <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                <circle cx="12" cy="13" r="3" />
+              </svg>
+            </button>
+
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="지출 내역이나 궁금한 점을 입력하세요..."
+              placeholder={
+                attachedImage
+                  ? "추가 메모(선택) 또는 바로 전송..."
+                  : "지출 내역이나 궁금한 점을 입력하세요..."
+              }
               disabled={isSending}
-              className="min-h-12 flex-1 rounded-2xl border border-violet-100 bg-zinc-50 px-4 py-3 text-base text-zinc-900 placeholder:text-zinc-400 outline-none transition focus:border-violet-400 focus:bg-white focus:ring-2 focus:ring-violet-500/15 disabled:opacity-60 sm:text-sm dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-violet-500 dark:focus:bg-zinc-800"
+              className="min-h-12 min-w-0 flex-1 rounded-2xl border border-violet-100 bg-zinc-50 px-4 py-3 text-base text-zinc-900 placeholder:text-zinc-400 outline-none transition focus:border-violet-400 focus:bg-white focus:ring-2 focus:ring-violet-500/15 disabled:opacity-60 sm:text-sm dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-violet-500 dark:focus:bg-zinc-800"
             />
             <button
               type="submit"
-              disabled={isSending || !input.trim()}
+              disabled={isSending || (!input.trim() && !attachedImage)}
               className="min-h-12 shrink-0 cursor-pointer rounded-2xl bg-violet-600 px-5 py-3 text-base font-semibold text-white shadow-xs transition hover:bg-violet-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-violet-300 sm:px-6 sm:text-sm dark:disabled:bg-violet-900/50 dark:disabled:text-zinc-400"
             >
               전송
