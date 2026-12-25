@@ -173,7 +173,7 @@ export default function Home() {
                   value={date}
                   onChange={(e) => setSelectedDate(e.target.value)}
                   required
-                  className="min-h-13 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3.5 text-base text-zinc-900 outline-none transition focus:border-zinc-900 focus:bg-white focus:ring-2 focus:ring-zinc-900/10 sm:min-h-11 sm:py-3 sm:text-sm dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-100 dark:focus:border-zinc-400 dark:focus:bg-zinc-800 dark:focus:ring-zinc-400/20"
+                  className="block min-h-13 w-full min-w-0 max-w-full appearance-none rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3.5 text-base text-zinc-900 outline-none transition focus:border-zinc-900 focus:bg-white focus:ring-2 focus:ring-zinc-900/10 sm:min-h-11 sm:py-3 sm:text-sm dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-100 dark:focus:border-zinc-400 dark:focus:bg-zinc-800 dark:focus:ring-zinc-400/20"
                 />
               </div>
 
