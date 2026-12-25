@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
-import { supabase } from "@/lib/supabase";
+import { getSupabaseClient } from "@/lib/supabase";
 
 interface Expense {
   id: number;
@@ -39,17 +39,27 @@ export default function Home() {
       setIsLoading(true);
       setErrorMessage(null);
 
-      const { data, error } = await supabase
-        .from("expenses")
-        .select("id, created_at, date, amount, description")
-        .order("created_at", { ascending: false });
+      try {
+        const supabase = getSupabaseClient();
+        const { data, error } = await supabase
+          .from("expenses")
+          .select("id, created_at, date, amount, description")
+          .order("created_at", { ascending: false });
 
-      if (!isMounted) return;
+        if (!isMounted) return;
 
-      if (error) {
-        setErrorMessage(`데이터를 불러오지 못했습니다: ${error.message}`);
-      } else {
-        setExpenses(data ?? []);
+        if (error) {
+          setErrorMessage(`데이터를 불러오지 못했습니다: ${error.message}`);
+        } else {
+          setExpenses(data ?? []);
+        }
+      } catch (err) {
+        if (!isMounted) return;
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Supabase 연결 중 오류가 발생했습니다."
+        );
       }
 
       setIsLoading(false);
@@ -73,22 +83,31 @@ export default function Home() {
     setIsSaving(true);
     setErrorMessage(null);
 
-    const { data, error } = await supabase
-      .from("expenses")
-      .insert({
-        date,
-        amount: parsedAmount,
-        description: description.trim(),
-      })
-      .select("id, created_at, date, amount, description")
-      .single();
+    try {
+      const supabase = getSupabaseClient();
+      const { data, error } = await supabase
+        .from("expenses")
+        .insert({
+          date,
+          amount: parsedAmount,
+          description: description.trim(),
+        })
+        .select("id, created_at, date, amount, description")
+        .single();
 
-    if (error) {
-      setErrorMessage(`저장에 실패했습니다: ${error.message}`);
-    } else if (data) {
-      setExpenses((prev) => [data, ...prev]);
-      setAmount("");
-      setDescription("");
+      if (error) {
+        setErrorMessage(`저장에 실패했습니다: ${error.message}`);
+      } else if (data) {
+        setExpenses((prev) => [data, ...prev]);
+        setAmount("");
+        setDescription("");
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "저장 중 오류가 발생했습니다."
+      );
     }
 
     setIsSaving(false);
@@ -97,14 +116,23 @@ export default function Home() {
   const handleDelete = async (id: number) => {
     setErrorMessage(null);
 
-    const { error } = await supabase.from("expenses").delete().eq("id", id);
+    try {
+      const supabase = getSupabaseClient();
+      const { error } = await supabase.from("expenses").delete().eq("id", id);
 
-    if (error) {
-      setErrorMessage(`삭제에 실패했습니다: ${error.message}`);
-      return;
+      if (error) {
+        setErrorMessage(`삭제에 실패했습니다: ${error.message}`);
+        return;
+      }
+
+      setExpenses((prev) => prev.filter((item) => item.id !== id));
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "삭제 중 오류가 발생했습니다."
+      );
     }
-
-    setExpenses((prev) => prev.filter((item) => item.id !== id));
   };
 
   const totalAmount = expenses.reduce((sum, item) => sum + item.amount, 0);
